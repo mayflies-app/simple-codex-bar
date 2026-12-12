@@ -97,19 +97,27 @@ private actor CacheFetcher: UsageFetching {
     #expect(try await repo.cachedUsage(for: account) == snapshot)
 }
 
-@Test @MainActor func changedLinkedCredentialsCannotRestorePreviousIdentityCache() async throws {
+@Test @MainActor func batchRestoreDiscardsOnlyTheChangedIdentityAndPreservesAccountOrder() async throws {
     let root = try testRoot()
     defer { try? FileManager.default.removeItem(at: root) }
     let repo = try AccountRepository(root: root.appendingPathComponent("app"))
     let file = root.appendingPathComponent("auth.json")
     try authData().write(to: file)
     let account = try await repo.addLinked(file: file, label: "")
+    let other = root.appendingPathComponent("other.json")
+    try authData(account: "other").write(to: other)
+    let valid = try await repo.addLinked(file: other, label: "")
+    let snapshot = UsageSnapshot(plan: "pro", windows: [])
+    try await repo.cacheUsage(snapshot, for: valid)
     try await repo.cacheUsage(UsageSnapshot(plan: "plus", windows: []), for: account)
     try authData(account: "different-workspace").write(to: file)
-    #expect(try await repo.cachedUsage(for: account) == nil)
     let store = AccountStore(repository: repo, fetcher: CacheFetcher(.failure(.network)))
     await store.load()
-    #expect(store.rows[0].snapshot == nil)
+    #expect(store.rows.map(\.snapshot) == [nil, snapshot])
+    #expect(store.rows.map(\.restoredFromCache) == [false, true])
+    try authData().write(to: file)
+    #expect(try await repo.cachedUsage(for: account) == nil)
+    #expect(try await repo.cachedUsage(for: valid) == snapshot)
 }
 
 @Test func cacheCleanupFailureDoesNotPreventManagedCredentialRemoval() async throws {

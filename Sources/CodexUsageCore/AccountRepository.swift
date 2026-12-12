@@ -83,7 +83,23 @@ public actor AccountRepository {
 
     public func cachedUsage(for account: Account) async throws -> UsageSnapshot? {
         try requireCurrent(account)
-        guard let cached = readUsageCache().first(where: { $0.accountID == account.id && $0.identityKey == account.identity.key }),
+        return try await cachedUsage(for: account, in: readUsageCache())
+    }
+
+    func restoreUsage(for accounts: [Account]) async -> [UUID: UsageSnapshot] {
+        guard !accounts.isEmpty else { return [:] }
+        // Read once per load, never retain a second copy of the cache between refreshes.
+        let entries = Dictionary(grouping: readUsageCache(), by: \.accountID)
+        var restored: [UUID: UsageSnapshot] = [:]
+        for account in accounts {
+            guard let matches = entries[account.id] else { continue }
+            restored[account.id] = try? await cachedUsage(for: account, in: matches)
+        }
+        return restored
+    }
+
+    private func cachedUsage(for account: Account, in entries: [CachedUsage]) async throws -> UsageSnapshot? {
+        guard let cached = entries.first(where: { $0.accountID == account.id && $0.identityKey == account.identity.key }),
               Self.validCache(cached.snapshot) else { return nil }
         do { _ = try await readCredentials(account) }
         catch UsageError.identityChanged { try clearUsage(account.id); return nil }
@@ -96,9 +112,8 @@ public actor AccountRepository {
     public func cacheUsage(_ snapshot: UsageSnapshot, for account: Account) throws {
         try requireCurrent(account)
         guard Self.validCache(snapshot) else { throw UsageError.invalidResponse }
-        var entries = readUsageCache().filter { entry in
-            entry.accountID != account.id && saved.contains { $0.id == entry.accountID && $0.identity.key == entry.identityKey }
-        }
+        let identities = Dictionary(uniqueKeysWithValues: saved.map { ($0.id, $0.identity.key) })
+        var entries = readUsageCache().filter { $0.accountID != account.id && identities[$0.accountID] == $0.identityKey }
         entries.append(CachedUsage(accountID: account.id, identityKey: account.identity.key, snapshot: snapshot))
         try writeUsageCache(entries)
     }

@@ -44,13 +44,16 @@ public final class AccountStore {
         let ticket = UUID()
         loadTicket = ticket
         let accounts = await repository.accounts()
-        var cached: [UUID: UsageSnapshot] = [:]
-        for account in accounts where !rows.contains(where: { $0.id == account.id && $0.account.identity.key == account.identity.key }) {
-            cached[account.id] = try? await repository.cachedUsage(for: account)
+        let indices = Dictionary(uniqueKeysWithValues: rows.indices.map { (rows[$0].id, $0) })
+        func existing(_ account: Account) -> AccountRow? {
+            guard let index = indices[account.id], rows[index].account.identity.key == account.identity.key else { return nil }
+            return rows[index]
         }
+        let cached = await repository.restoreUsage(for: accounts.filter { existing($0) == nil })
         guard loadTicket == ticket else { return }
+        // Only load changes row order. Read the current rows so in-flight refreshes survive the await.
         rows = accounts.map { account in
-            if var row = rows.first(where: { $0.id == account.id && $0.account.identity.key == account.identity.key }) {
+            if var row = existing(account) {
                 row.account = account
                 return row
             }
