@@ -4,6 +4,7 @@ import Testing
 
 private struct ContractLoopbackTransport: HTTPTransport {
     let base: URL
+    let client = URLSessionTransport()
     func send(_ request: URLRequest) async throws -> HTTPResponse {
         guard let original = request.url,
               let host = original.host, ["chatgpt.com", "auth.openai.com"].contains(host), original.scheme == "https" else {
@@ -13,7 +14,7 @@ private struct ContractLoopbackTransport: HTTPTransport {
         destination.percentEncodedPath = URLComponents(url: original, resolvingAgainstBaseURL: false)!.percentEncodedPath
         var request = request
         request.url = destination.url
-        return try await URLSessionTransport().send(request)
+        return try await client.send(request)
     }
 }
 
@@ -94,9 +95,9 @@ private struct ContractLoopbackTransport: HTTPTransport {
     await #expect(throws: UsageError.identityChanged) { try await service.fetch(wrong) }
     checks.append("identity mismatch hidden behind JSON null is rejected before publication")
 
-    let redirect = try await URLSessionTransport().send(URLRequest(url: base.appendingPathComponent("redirect-contract")))
+    let redirect = try await transport.client.send(URLRequest(url: base.appendingPathComponent("redirect-contract")))
     #expect(redirect.status == 302)
-    let audit = try await URLSessionTransport().send(URLRequest(url: base.appendingPathComponent("audit")))
+    let audit = try await transport.client.send(URLRequest(url: base.appendingPathComponent("audit")))
     let object = try JSONSerialization.jsonObject(with: audit.data) as! [String: Any]
     let requests = object["requests"] as! [[String: Any]]
     let oauth = requests.filter { $0["path"] as? String == "/oauth/token" }

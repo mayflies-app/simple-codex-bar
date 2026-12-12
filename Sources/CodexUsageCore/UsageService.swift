@@ -12,17 +12,22 @@ public protocol HTTPTransport: Sendable {
 
 /// A dedicated ephemeral session: no cookie import, caches, credential persistence or redirects.
 public final class URLSessionTransport: NSObject, HTTPTransport, URLSessionTaskDelegate, Sendable {
-    public func send(_ request: URLRequest) async throws -> HTTPResponse {
+    private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
         config.urlCache = nil
         config.timeoutIntervalForResource = 45
-        let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
+        return URLSession(configuration: config)
+    }()
+
+    deinit { session.invalidateAndCancel() }
+
+    public func send(_ request: URLRequest) async throws -> HTTPResponse {
         do {
-            let (data, response) = try await session.data(for: request)
+            // A task delegate blocks redirects without the session retaining its owner.
+            let (data, response) = try await session.data(for: request, delegate: self)
             guard let response = response as? HTTPURLResponse, data.count <= 2_097_152 else {
                 throw UsageError.invalidResponse
             }
