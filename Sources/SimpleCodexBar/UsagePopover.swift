@@ -69,13 +69,12 @@ struct UsagePopover: View {
                         }.padding(.vertical, 40).padding(.horizontal, 12)
                             .accessibilityIdentifier("empty-accounts")
                     }
-                    ForEach(Array(store.rows.enumerated()), id: \.element.id) { index, row in
+                    ForEach(store.rows) { row in
+                        let interval = refreshController.automaticRefreshEnabled && row.account.automaticRefreshEnabled
+                            ? refreshController.refreshInterval(for: row.id) : nil
                         AccountCard(row: row, disabled: busy, dates: dates, language: language,
-                                    canMoveUp: index > 0, canMoveDown: index < store.rows.count - 1,
-                                    staleAfter: refreshController.automaticRefreshEnabled && row.account.automaticRefreshEnabled
-                                        ? max(600, refreshController.refreshInterval(for: row.id).seconds * 2) : 600,
-                                    automaticInterval: refreshController.automaticRefreshEnabled && row.account.automaticRefreshEnabled
-                                        ? refreshController.refreshInterval(for: row.id) : nil,
+                                    canMoveUp: row.id != store.rows.first?.id, canMoveDown: row.id != store.rows.last?.id,
+                                    automaticInterval: interval,
                                     refresh: { refreshController.refreshManually(row.id) },
                                     setAutomatic: { enabled in Task { await store.setAutomaticRefreshEnabled(row.id, enabled: enabled) } },
                                     move: { offset in Task { await store.move(row.id, by: offset) } },
@@ -161,7 +160,7 @@ struct UsagePopover: View {
             Toggle(text("panel.dates.absolute"), isOn: Binding(get: { dates.absolute }, set: {
                 if $0 != dates.absolute { dates.toggle() }
             })).accessibilityIdentifier("absolute-dates")
-            if let version = appVersion {
+            if let version = Self.appVersion {
                 Divider()
                 Text(text("app.version", version))
                     .accessibilityIdentifier("app.version")
@@ -181,13 +180,13 @@ struct UsagePopover: View {
         language.text(key, first, second, third, table: "Panel")
     }
 
-    private var appVersion: String? {
+    private static let appVersion: String? = {
         guard let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines), !version.isEmpty else { return nil }
         let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return build.flatMap { $0.isEmpty ? nil : "\(version) (\($0))" } ?? version
-    }
+    }()
 
     private var activityLabel: String {
         let prefix = simulation != nil ? text("panel.simulated") : text(store.rows.count == 1 ? "panel.account.one" : "panel.account.count", store.rows.count.formatted(.number.locale(language.language.locale)))
@@ -228,7 +227,6 @@ private struct AccountCard: View {
     let language: LanguageController
     let canMoveUp: Bool
     let canMoveDown: Bool
-    let staleAfter: TimeInterval
     let automaticInterval: RefreshInterval?
     let refresh: () -> Void
     let setAutomatic: (Bool) -> Void
@@ -238,12 +236,15 @@ private struct AccountCard: View {
     let remove: () -> Void
 
     var body: some View {
+        let name = row.account.displayName(in: language.language)
+        let interval = automaticInterval?.title(in: language.language)
+        let staleAfter = max(600, (automaticInterval?.seconds ?? 0) * 2)
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(row.account.displayName(in: language.language)).font(.system(.subheadline, weight: .semibold))
+                    Text(name).font(.system(.subheadline, weight: .semibold))
                         .lineLimit(2).frame(minHeight: 24, alignment: .leading)
-                    if let email = row.account.identity.email, email != row.account.displayName(in: language.language) {
+                    if let email = row.account.identity.email, email != name {
                         Text(email).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
@@ -257,7 +258,7 @@ private struct AccountCard: View {
                     }
                     .buttonStyle(.borderless).disabled(disabled || row.refreshing)
                     .help(text("card.refresh.help"))
-                    .accessibilityLabel(text("card.refresh.label", row.account.displayName(in: language.language)))
+                    .accessibilityLabel(text("card.refresh.label", name))
                     .accessibilityIdentifier("refresh-account-\(row.id)")
                     Menu {
                         Button(text("card.rename"), action: rename)
@@ -269,7 +270,7 @@ private struct AccountCard: View {
                     }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(disabled)
                     .help(text(row.account.isManaged ? "card.actions.managed.help" : "card.actions.linked.help"))
-                    .accessibilityLabel(text("card.actions.label", row.account.displayName(in: language.language)))
+                    .accessibilityLabel(text("card.actions.label", name))
                 }.font(.system(size: 14)).frame(height: 24)
             }
             HStack(spacing: 5) {
@@ -288,19 +289,21 @@ private struct AccountCard: View {
 
             if let snapshot = row.snapshot {
                 ForEach(snapshot.windows) { window in
+                    let title = window.displayTitle(in: language.language)
+                    let remaining = number(window.remainingPercent)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
-                            Text(window.displayTitle(in: language.language)).font(.caption)
+                            Text(title).font(.caption)
                                 .accessibilityIdentifier("window-title-\(row.id)-\(window.id)")
                             Spacer()
-                            Text(text("card.remaining.percent", number(window.remainingPercent)))
+                            Text(text("card.remaining.percent", remaining))
                                 .font(.system(.caption, weight: .medium)).monospacedDigit()
-                                .help(text("card.percentage.help", number(window.usedPercent), number(window.remainingPercent)))
+                                .help(text("card.percentage.help", number(window.usedPercent), remaining))
                                 .accessibilityIdentifier("percentage-\(row.id)-\(window.id)")
                         }
                         ProgressView(value: window.remainingPercent, total: 100)
                             .tint(window.remainingPercent <= 10 ? .red : window.remainingPercent <= 25 ? .orange : .accentColor)
-                            .accessibilityLabel(text("card.remaining.label", window.displayTitle(in: language.language)))
+                            .accessibilityLabel(text("card.remaining.label", title))
                         if let used = window.usedAmount, let limit = window.limitAmount {
                             Text(text("card.usage", number(used), number(limit), number(max(0, limit - used))))
                                 .font(.system(size: 10)).foregroundStyle(.secondary).monospacedDigit()
@@ -337,8 +340,8 @@ private struct AccountCard: View {
                         return "\(index + 1).\t\(value)"
                     }.joined(separator: "\n")
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(snapshot.bankedResets.map { text("card.banked.available", String($0.availableCount(at: context.date))) }
-                             ?? text("card.banked.unavailable"))
+                        Text(snapshot.bankedResets == nil ? text("card.banked.unavailable")
+                             : text("card.banked.available", String(expirations.count)))
                             .monospacedDigit()
                             .accessibilityIdentifier("banked-resets-\(row.id)")
                             .help(expiryList)
@@ -391,23 +394,23 @@ private struct AccountCard: View {
                     }
                 }
                 Spacer(minLength: 0)
-                Toggle(automaticInterval.map { text("card.automatic.interval", $0.title(in: language.language)) }
+                Toggle(interval.map { text("card.automatic.interval", $0) }
                        ?? text("card.automatic"),
                        isOn: Binding(get: { row.account.automaticRefreshEnabled }, set: { setAutomatic($0) }))
                     .toggleStyle(.switch).controlSize(.mini).fixedSize()
                     .disabled(disabled)
                     .help(text("card.automatic.help"))
-                    .accessibilityLabel(automaticInterval.map {
-                        text("card.automatic.interval.label", row.account.displayName(in: language.language), $0.title(in: language.language))
-                    } ?? text("card.automatic.label", row.account.displayName(in: language.language)))
+                    .accessibilityLabel(interval.map {
+                        text("card.automatic.interval.label", name, $0)
+                    } ?? text("card.automatic.label", name))
                     .accessibilityIdentifier("automatic-account-\(row.id)")
                 Button { move(-1) } label: { Image(systemName: "arrow.up").frame(width: 16, height: 18) }
                     .disabled(disabled || !canMoveUp).help(text("card.move.up.help"))
-                    .accessibilityLabel(text("card.move.up.label", row.account.displayName(in: language.language)))
+                    .accessibilityLabel(text("card.move.up.label", name))
                     .accessibilityIdentifier("move-up-\(row.id)")
                 Button { move(1) } label: { Image(systemName: "arrow.down").frame(width: 16, height: 18) }
                     .disabled(disabled || !canMoveDown).help(text("card.move.down.help"))
-                    .accessibilityLabel(text("card.move.down.label", row.account.displayName(in: language.language)))
+                    .accessibilityLabel(text("card.move.down.label", name))
                     .accessibilityIdentifier("move-down-\(row.id)")
             }.font(.system(size: 10)).buttonStyle(.borderless)
         }
@@ -438,11 +441,9 @@ private struct AccountCard: View {
     }
 
     private func fullDate(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = language.language.locale
-        formatter.timeZone = .current
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return formatter.string(from: date)
+        date.formatted(.verbatim(
+            "\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits):\(second: .twoDigits)",
+            locale: language.language.locale, timeZone: .current, calendar: Calendar(identifier: .gregorian)))
     }
 
     private func updateLabel(_ date: Date, now: Date) -> String {
