@@ -6,14 +6,12 @@ import CodexUsageCore
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var item: NSStatusItem?
-    private let panel = StatusPanelWindow()
-    private var panelHost: NSHostingController<UsagePopover>?
+    private var panel: StatusPanelWindow?
     private var repository: AccountRepository?
     private var store: AccountStore?
     private var login: LoginController?
     private var refreshController: RefreshController?
     private var activityMonitor: MacActivityMonitor?
-    private var loginItem: LoginItemController?
     private var localMonitor: Any?
     private var globalMonitor: Any?
     private var statusPressActive = false
@@ -102,24 +100,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                             activityProvider: activityProvider)
             refreshController = refresh
             if !demo { monitor.start() }
-            let loginItem = LoginItemController(service: demo ? SimulationLoginItemService() : SystemLoginItemService())
-            self.loginItem = loginItem
-            let dates = DateDisplayController(defaults: demo ? fixtureDefaults : .standard)
-            let view = UsagePopover(store: model, login: login, simulation: simulation, refreshController: refresh, loginItem: loginItem, dates: dates,
-                                    language: language,
-                                    addLinked: { [weak self] in self?.addLinked() },
-                                    linkCurrent: { [weak self] in self?.linkCurrent() },
-                                    rename: { [weak self] account in self?.rename(account) },
-                                    remove: { [weak self] account in self?.remove(account) },
-                                    reauthenticate: { [weak self] account in self?.reauthenticate(account) },
-                                    heightChanged: { [weak self] height in self?.resizePanel(to: height) })
-            let controller = NSHostingController(rootView: view)
-            panelHost = controller
-            let material = PanelMaterialController(content: controller,
-                                                   forceStandard: CommandLine.arguments.contains("--standard-appearance"))
-            panel.contentViewController = material
-            panel.setContentSize(material.view.frame.size)
-            panel.roundWindowFrame()
             let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
             self.item = item
             if let button = item.button {
@@ -131,6 +111,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 button.target = self
                 button.action = #selector(togglePanel)
                 button.sendAction(on: [.leftMouseUp])
+                button.addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited],
+                                                      owner: self, userInfo: nil))
             }
             installPanelMonitors()
             startupTask = Task {
@@ -142,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 } catch is CancellationError { }
                 catch { showError(error) }
             }
-            if demo { showDemo(controller: controller, material: material) }
+            if demo { showDemo(item: item) }
         } catch {
             dialogs.message(title: LocalizedText("dialog.startupFailure", table: "Dialogs"),
                             detail: (error as? UsageError ?? .storage).message) {
@@ -181,7 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateCancel
     }
 
-    func applicationDidBecomeActive(_ notification: Notification) { loginItem?.reload() }
+    func applicationDidBecomeActive(_ notification: Notification) { panel?.host.rootView.loginItem.reload() }
 
     private func updateLocalizedChrome() {
         // One observation for all AppKit chrome, independent of the number of dialogs opened.
@@ -235,8 +217,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showSettingsMenu() {
-        if !panel.isVisible { togglePanel() }
-        guard let root = panelHost?.view else { return }
+        if panel?.isVisible != true { togglePanel() }
+        guard let root = panel?.host.view else { return }
         // SwiftUI Menu has no imperative presentation API; use its native accessibility backing.
         func settingsCell(in object: NSObject, depth: Int = 0) -> NSPopUpButtonCell? {
             guard depth < 30 else { return nil }
@@ -253,7 +235,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cell.performClick(withFrame: control.bounds, in: control)
     }
 
-    private func closePanel() { panel.orderOut(nil) }
+    private func closePanel() { panel?.orderOut(nil) }
+
+    // Give SwiftUI a layout pass before the first click. Keyboard and AX opens can bypass hover.
+    @objc(mouseEntered:) private func mouseEntered(_ event: NSEvent) {
+        if let area = event.trackingArea { item?.button?.removeTrackingArea(area) }
+        if panel == nil { _ = makePanel() }
+    }
+
+    private func makePanel() -> StatusPanelWindow? {
+        guard let store, let refreshController else { return nil }
+        let loginItem = LoginItemController(service: simulation == nil ? SystemLoginItemService() : SimulationLoginItemService())
+        let view = UsagePopover(store: store, login: login, simulation: simulation, refreshController: refreshController,
+                                loginItem: loginItem, dates: DateDisplayController(defaults: simulation == nil ? .standard : fixtureDefaults),
+                                language: language,
+                                addLinked: { [weak self] in self?.addLinked() },
+                                linkCurrent: { [weak self] in self?.linkCurrent() },
+                                rename: { [weak self] in self?.rename($0) },
+                                remove: { [weak self] in self?.remove($0) },
+                                reauthenticate: { [weak self] in self?.reauthenticate($0) },
+                                maximumHeight: maximumPanelHeight(),
+                                heightChanged: { [weak self] in self?.resizePanel(to: $0) })
+        let window = StatusPanelWindow(view: view)
+        panel = window
+        return window
+    }
 
     private func reauthenticate(_ account: Account) {
         if let simulation { simulation.perform { try await simulation.reauthenticate(account) } }
@@ -262,11 +268,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func togglePanel() {
         guard item?.button?.window != nil else { return }
-        if panel.isVisible { closePanel(); return }
+        if panel?.isVisible == true { closePanel(); return }
         if let activityMonitor { refreshController?.setActivity(activityMonitor.currentState()) }
-        loginItem?.reload()
-        updatePanelHeightLimit()
-        positionPanel()
+        panel?.host.rootView.loginItem.reload()
+        guard let panel = panel ?? makePanel() else { return }
+        updatePanelHeightLimit(panel)
+        positionPanel(panel)
         NSApp.unhideWithoutActivation()
         panel.makeKeyAndOrderFront(nil)
     }
@@ -280,15 +287,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return min(StatusPanelWindow.maximumContentHeight, max(1, anchor.minY - visible.minY - 14))
     }
 
-    private func updatePanelHeightLimit() {
+    private func updatePanelHeightLimit(_ panel: StatusPanelWindow) {
         let maximum = maximumPanelHeight()
-        panelHost?.rootView.maximumHeight = maximum
+        if panel.host.rootView.maximumHeight != maximum { panel.host.rootView.maximumHeight = maximum }
         if let canvas = panel.contentView as? ShadowedPanelView, canvas.surface.frame.height > maximum {
             resizePanel(to: maximum)
         }
     }
 
     private func resizePanel(to height: CGFloat) {
+        guard let panel else { return }
         let top = panel.frame.maxY
         let size = NSSize(width: StatusPanelWindow.contentWidth + ShadowedPanelView.shadowInset * 2,
                           height: min(height, maximumPanelHeight()) + ShadowedPanelView.shadowInset * 2)
@@ -296,15 +304,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.setContentSize(size)
         panel.setFrameOrigin(NSPoint(x: panel.frame.minX, y: top - panel.frame.height))
         panel.contentView?.layoutSubtreeIfNeeded()
-        if panel.isVisible { positionPanel() }
+        if panel.isVisible { positionPanel(panel) }
     }
 
     func applicationDidChangeScreenParameters(_ notification: Notification) {
-        updatePanelHeightLimit()
-        if panel.isVisible { positionPanel() }
+        guard let panel else { return }
+        updatePanelHeightLimit(panel)
+        if panel.isVisible { positionPanel(panel) }
     }
 
-    private func positionPanel() {
+    private func positionPanel(_ panel: StatusPanelWindow) {
         guard let button = item?.button, let window = button.window else { return }
         let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
         let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? window.frame
@@ -331,12 +340,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                     return true // Do not also dispatch the status button's target/action for this click.
                 }
-                guard self.panel.isVisible else { return false }
+                guard let panel = self.panel, panel.isVisible else { return false }
                 if event.type == .keyDown {
                     // A nonactivating panel can receive keys while another app owns the menu bar.
                     // Keep Close scoped to this panel rather than the other app's active window.
                     let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-                    if event.window === self.panel || self.panel.isKeyWindow {
+                    if event.window === panel || panel.isKeyWindow {
                         if event.charactersIgnoringModifiers?.lowercased() == "w" && modifiers == .command { self.closePanel(); return true }
                         if event.charactersIgnoringModifiers == "," && modifiers == .command {
                             self.showSettingsMenu(); return true
@@ -346,8 +355,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     if event.keyCode == 48 && event.modifierFlags.contains(.command) { self.closePanel() }
                     return false
                 }
-                if event.window === self.panel {
-                    if let canvas = self.panel.contentView as? ShadowedPanelView,
+                if event.window === panel {
+                    if let canvas = panel.contentView as? ShadowedPanelView,
                        !canvas.containsSurface(canvas.convert(event.locationInWindow, from: nil)) {
                         self.closePanel()
                         return true
@@ -447,7 +456,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         detail: (error as? UsageError ?? .storage).message)
     }
 
-    private func showDemo(controller: NSHostingController<UsagePopover>, material: PanelMaterialController) {
+    private func showDemo(item: NSStatusItem) {
+        guard let simulation, let panel = makePanel() else { return }
         // Same view as the panel; fake CLI + isolated fixture credentials, never real accounts.
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: StatusPanelWindow.contentWidth,
                                                  height: StatusPanelWindow.minimumContentHeight),
@@ -455,7 +465,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.title = language.text("dialog.demoTitle", table: "Dialogs")
         // The status panel owns the material and content throughout the demo too.
         // A separate hosting view supplies the accessibility/screenshot harness.
-        var demoView = controller.rootView
+        var demoView = panel.host.rootView
         let titleHeight = window.frame.height - window.contentRect(forFrameRect: window.frame).height
         demoView.maximumHeight = min(StatusPanelWindow.maximumContentHeight,
                                      (NSScreen.main?.visibleFrame.height ?? 800)
@@ -476,7 +486,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.center(); window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         demoWindow = window
-        guard let simulation, let item else { return }
         let options = ["--verify-shortcuts", "--verify-localization", "--verify-panel-appearance", "--verify-simulation", "--screenshot"]
         guard let flag = options.first(where: CommandLine.arguments.contains),
               let index = CommandLine.arguments.firstIndex(of: flag),
@@ -498,7 +507,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case "--verify-simulation":
                     try await SimulationVerifier.run(session: simulation, refresh: refresh, item: item,
                         panel: panel, view: demoController.view, dialogs: dialogs, loginItem: demoView.loginItem,
-                        dates: demoView.dates, material: material, requestRename: rename, requestRemove: remove,
+                        dates: demoView.dates, material: panel.material, requestRename: rename, requestRemove: remove,
                         output: output)
                 default:
                     await startupTask?.value

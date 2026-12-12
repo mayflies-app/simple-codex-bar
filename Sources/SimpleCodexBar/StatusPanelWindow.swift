@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// A single window whose visibility changes only through explicit input handling.
 /// Unlike a popover, it has no automatic dismissal or activation-driven reopening.
@@ -16,7 +17,12 @@ import AppKit
         frameRect
     }
 
-    init() {
+    let host: NSHostingController<UsagePopover>
+    let material: PanelMaterialController
+
+    init(view: UsagePopover) {
+        host = NSHostingController(rootView: view)
+        material = PanelMaterialController(content: host, forceStandard: CommandLine.arguments.contains("--standard-appearance"))
         super.init(contentRect: NSRect(x: 0, y: 0, width: Self.contentWidth, height: Self.minimumContentHeight),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
@@ -28,6 +34,8 @@ import AppKit
         backgroundColor = .clear
         // ShadowedPanelView draws a rounded shadow in the transparent canvas.
         hasShadow = false
+        contentViewController = material
+        setContentSize(material.view.frame.size)
     }
 
     func roundWindowFrame() {
