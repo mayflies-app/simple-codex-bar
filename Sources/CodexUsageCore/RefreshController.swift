@@ -83,11 +83,13 @@ public final class RefreshController {
     public func refreshInterval(for id: UUID) -> RefreshInterval { accounts[id]?.policy.interval ?? .fiveMinutes }
 
     public func nextRefreshAt(for id: UUID) -> Date? {
-        guard started && automaticRefreshEnabled && activity.isActive,
-              let row = accountStore.rows.first(where: { $0.id == id }),
-              row.account.automaticRefreshEnabled && !row.refreshing,
-              let account = accounts[id] else { return nil }
-        return min(account.nextRegularAt, pendingResets(for: row).map(\.date).min() ?? account.nextRegularAt)
+        guard started && automaticRefreshEnabled && activity.isActive else { return nil }
+        return accountStore.rows.first { $0.id == id }.flatMap(nextDeadline)
+    }
+
+    private func nextDeadline(_ row: AccountRow) -> Date? {
+        guard row.account.automaticRefreshEnabled && !row.refreshing, let account = accounts[row.id] else { return nil }
+        return pendingResets(for: row).reduce(account.nextRegularAt) { min($0, $1.date) }
     }
 
     public func start() {
@@ -126,8 +128,9 @@ public final class RefreshController {
 
     public func refreshManually(_ id: UUID? = nil) {
         synchronizeAccounts()
-        for row in accountStore.rows where id == nil || row.id == id {
-            request(row, at: now(), resetOnly: false)
+        let date = now()
+        for index in accountStore.rows.indices where id == nil || accountStore.rows[index].id == id {
+            request(at: index, date: date, force: true)
         }
         reconfigure()
     }
@@ -137,43 +140,41 @@ public final class RefreshController {
         if let activityProvider { activity = activityProvider() }
         guard started && automaticRefreshEnabled && activity.isActive else { return }
         let date = now()
-        for row in accountStore.rows where row.account.automaticRefreshEnabled && !row.refreshing {
-            guard let account = accounts[row.id] else { continue }
-            if force || account.nextRegularAt <= date { request(row, at: date, resetOnly: false) }
-            else if pendingResets(for: row).contains(where: { $0.date <= date }) {
-                request(row, at: date, resetOnly: true)
-            }
+        for index in accountStore.rows.indices where accountStore.rows[index].account.automaticRefreshEnabled {
+            request(at: index, date: date, force: force)
         }
     }
 
-    private func request(_ row: AccountRow, at date: Date, resetOnly: Bool) {
+    private func request(at index: Int, date: Date, force: Bool) {
+        let row = accountStore.rows[index]
         guard !row.refreshing, var account = accounts[row.id] else { return }
+        let due = pendingResets(for: row).filter { $0.date <= date }
+        let resetOnly = !force && account.nextRegularAt > date
+        guard !resetOnly || !due.isEmpty else { return }
         // Consume before requesting: errors and unchanged reset dates must not cause a loop.
-        attemptedResets.formUnion(pendingResets(for: row).filter { $0.date <= date })
+        attemptedResets.formUnion(due)
         account.isResetRequest = resetOnly
         if !resetOnly { account.nextRegularAt = date.addingTimeInterval(account.policy.interval.seconds) }
-        accountStore.refresh(row.id)
-        account.observedAttempt = accountStore.rows.first(where: { $0.id == row.id })?.refreshAttemptID
+        account.observedAttempt = accountStore.refresh(at: index)
         accounts[row.id] = account
     }
 
-    private func resetDeadlines(for row: AccountRow) -> Set<ResetDeadline> {
-        Set((row.snapshot?.windows ?? []).compactMap { window -> ResetDeadline? in
+    private func resetDeadlines(for row: AccountRow) -> [ResetDeadline] {
+        (row.snapshot?.windows ?? []).compactMap { window in
             guard let date = window.resetsAt, date.timeIntervalSince1970.isFinite else { return nil }
             return ResetDeadline(accountID: row.id, windowID: window.id, date: date)
-        })
+        }
     }
 
-    private func pendingResets(for row: AccountRow) -> Set<ResetDeadline> {
+    private func pendingResets(for row: AccountRow) -> [ResetDeadline] {
         guard let snapshot = row.snapshot else { return [] }
         // A reading obtained after a deadline already checked that reset with the service.
-        return resetDeadlines(for: row).filter { $0.date > snapshot.fetchedAt }.subtracting(attemptedResets)
+        return resetDeadlines(for: row).filter { $0.date > snapshot.fetchedAt && !attemptedResets.contains($0) }
     }
 
     private func synchronizeAccounts() {
         let date = now(), rows = accountStore.rows
-        accounts = accounts.filter { id, _ in rows.contains(where: { $0.id == id }) }
-        attemptedResets.formIntersection(Set(rows.flatMap { resetDeadlines(for: $0) }))
+        if !attemptedResets.isEmpty { attemptedResets.formIntersection(rows.flatMap(resetDeadlines)) }
         for row in rows {
             var account = accounts[row.id].flatMap { $0.identity == row.account.identity.key ? $0 : nil }
                 ?? AccountSchedule(identity: row.account.identity.key, nextRegularAt: date)
@@ -198,6 +199,10 @@ public final class RefreshController {
             }
             accounts[row.id] = account
         }
+        if accounts.count > rows.count {
+            let ids = Set(rows.map(\.id))
+            accounts = accounts.filter { ids.contains($0.key) }
+        }
     }
 
     private func observeAccounts() {
@@ -217,7 +222,7 @@ public final class RefreshController {
         generation = UUID()
         schedule?.cancel(); schedule = nil
         guard started && automaticRefreshEnabled && activity.isActive else { return }
-        guard let next = accountStore.rows.compactMap({ nextRefreshAt(for: $0.id) }).min() else { return }
+        guard let next = accountStore.rows.lazy.compactMap(nextDeadline).min() else { return }
         let current = generation
         schedule = scheduler.schedule(every: max(1, next.timeIntervalSince(now()))) { [weak self] in
             guard let self, self.started, self.automaticRefreshEnabled, self.activity.isActive,

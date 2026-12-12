@@ -78,10 +78,10 @@ public final class AccountStore {
         }
     }
 
-    public func refreshAll() { for row in rows { refresh(row.id) } }
+    public func refreshAll() { for index in rows.indices { refresh(at: index) } }
 
     public func refreshAutomatically() {
-        for row in rows where row.account.automaticRefreshEnabled { refresh(row.id) }
+        for index in rows.indices where rows[index].account.automaticRefreshEnabled { refresh(at: index) }
     }
 
     public func setAutomaticRefreshEnabled(_ id: UUID, enabled: Bool) async {
@@ -93,8 +93,13 @@ public final class AccountStore {
     }
 
     public func refresh(_ id: UUID) {
-        guard let fetcher, tasks[id] == nil, let index = rows.firstIndex(where: { $0.id == id }) else { return }
+        if let index = rows.firstIndex(where: { $0.id == id }) { refresh(at: index) }
+    }
+
+    @discardableResult func refresh(at index: Int) -> UUID? {
         let account = rows[index].account
+        let id = account.id
+        guard let fetcher, tasks[id] == nil else { return nil }
         let ticket = UUID()
         rows[index].beginRefresh(ticket)
         tasks[id] = Task { [weak self] in
@@ -121,6 +126,7 @@ public final class AccountStore {
                 self.storageMessage = nil
             }
         }
+        return ticket
     }
 
     public func waitForRefreshes() async {
