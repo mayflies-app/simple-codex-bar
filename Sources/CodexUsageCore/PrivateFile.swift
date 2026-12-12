@@ -30,8 +30,8 @@ enum PrivateFile {
             var info = stat()
             guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
                   info.st_size >= 0, info.st_size <= 1_048_576 else { throw UsageError.storage }
-            var data = Data()
-            var buffer = [UInt8](repeating: 0, count: 65_536)
+            var data = Data(capacity: Int(info.st_size))
+            var buffer = [UInt8](repeating: 0, count: min(65_536, max(4096, Int(info.st_size))))
             while true {
                 let n = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
                 if n < 0 && errno == EINTR { continue }
