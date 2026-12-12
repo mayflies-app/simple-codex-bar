@@ -5,13 +5,15 @@ import Foundation
 struct AdaptiveRefreshPolicy {
     private(set) var interval: RefreshInterval = .fiveMinutes
     // Keep scheduling baselines across partial responses; never synthesize displayed usage.
-    private var previousWindows: [String: UsageWindow] = [:]
+    private var previousWindows: [String: (used: Double?, limit: Double?, percent: Double)] = [:]
     private var previousBalance: Double?
     private var failures = 0
 
     /// Successful reset-time samples update comparisons without changing cadence or failure backoff.
     mutating func recordSupplemental(snapshot: UsageSnapshot) {
-        for window in snapshot.windows { previousWindows[window.id] = window }
+        for window in snapshot.windows {
+            previousWindows[window.id] = (window.usedAmount, window.limitAmount, window.usedPercent)
+        }
         if let balance = snapshot.credits?.balance { previousBalance = balance }
     }
 
@@ -24,29 +26,23 @@ struct AdaptiveRefreshPolicy {
         }
         let recovering = failures > 0
         failures = 0
-        var comparisons: [Bool] = []
+        var consumed: Bool?
         for window in snapshot.windows {
-            if let old = previousWindows[window.id] {
-                // Raw counters distinguish consumption from quota changes, including above 100%.
-                if let used = window.usedAmount, let oldUsed = old.usedAmount {
-                    comparisons.append(used > oldUsed)
-                } else if window.limitAmount == old.limitAmount {
-                    comparisons.append(window.usedPercent > old.usedPercent)
-                }
+            guard let old = previousWindows[window.id] else { continue }
+            // Raw counters distinguish consumption from quota changes, including above 100%.
+            if let used = window.usedAmount, let oldUsed = old.used {
+                consumed = used > oldUsed
+            } else if window.limitAmount == old.limit {
+                consumed = window.usedPercent > old.percent
             }
+            if consumed == true { break }
         }
-        if let balance = snapshot.credits?.balance, let oldBalance = previousBalance {
-            comparisons.append(balance < oldBalance)
+        if consumed != true, let balance = snapshot.credits?.balance, let oldBalance = previousBalance {
+            consumed = balance < oldBalance
         }
         recordSupplemental(snapshot: snapshot)
-        if comparisons.contains(true) { interval = .oneMinute }
-        else if comparisons.isEmpty || recovering { interval = .fiveMinutes }
-        else {
-            switch interval {
-            case .oneMinute: interval = .twoMinutes
-            case .twoMinutes: interval = .fiveMinutes
-            case .fiveMinutes, .fifteenMinutes, .thirtyMinutes: interval = .fiveMinutes
-            }
-        }
+        if consumed == true { interval = .oneMinute }
+        else if consumed == false && !recovering && interval == .oneMinute { interval = .twoMinutes }
+        else { interval = .fiveMinutes }
     }
 }
