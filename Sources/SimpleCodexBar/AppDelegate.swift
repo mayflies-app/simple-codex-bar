@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Observation
 import CodexUsageCore
 
 @MainActor
@@ -105,7 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.loginItem = loginItem
             let dates = DateDisplayController(defaults: demo ? fixtureDefaults : .standard)
             let view = UsagePopover(store: model, login: login, simulation: simulation, refreshController: refresh, loginItem: loginItem, dates: dates,
-                                    language: language, languageChanged: { [weak self] in self?.updateLocalizedChrome() },
+                                    language: language,
                                     addLinked: { [weak self] in self?.addLinked() },
                                     linkCurrent: { [weak self] in self?.linkCurrent() },
                                     rename: { [weak self] account in self?.rename(account) },
@@ -183,6 +184,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) { loginItem?.reload() }
 
     private func updateLocalizedChrome() {
+        // One observation for all AppKit chrome, independent of the number of dialogs opened.
+        withObservationTracking { _ = language.language } onChange: { [weak self] in
+            Task { @MainActor in self?.updateLocalizedChrome() }
+        }
+        dialogs.updateTitle()
         item?.button?.toolTip = nil
         item?.button?.setAccessibilityLabel(language.text("dialog.statusDescription", table: "Dialogs"))
         demoWindow?.title = language.text("dialog.demoTitle", table: "Dialogs")

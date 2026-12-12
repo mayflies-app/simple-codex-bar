@@ -11,7 +11,6 @@ struct UsagePopover: View {
     let loginItem: LoginItemController
     let dates: DateDisplayController
     let language: LanguageController
-    let languageChanged: () -> Void
     let addLinked: () -> Void
     let linkCurrent: () -> Void
     let rename: (Account) -> Void
@@ -153,10 +152,7 @@ struct UsagePopover: View {
                 .accessibilityIdentifier("refresh-interval")
                 .help(text("panel.interval.help"))
             Divider()
-            Picker(text("panel.language"), selection: Binding(get: { language.language }, set: {
-                language.setLanguage($0)
-                languageChanged()
-            })) {
+            Picker(text("panel.language"), selection: Binding(get: { language.language }, set: language.setLanguage)) {
                 Text(text("panel.language.chinese")).tag(AppLanguage.simplifiedChinese)
                 Text(text("panel.language.english")).tag(AppLanguage.english)
             }.pickerStyle(.menu)
