@@ -235,7 +235,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cell.performClick(withFrame: control.bounds, in: control)
     }
 
-    private func closePanel() { panel?.orderOut(nil) }
+    private func closePanel() {
+        panel?.orderOut(nil)
+        stopGlobalMonitorIfIdle()
+    }
 
     // Give SwiftUI a layout pass before the first click. Keyboard and AX opens can bypass hover.
     @objc(mouseEntered:) private func mouseEntered(_ event: NSEvent) {
@@ -274,6 +277,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let panel = panel ?? makePanel() else { return }
         updatePanelHeightLimit(panel)
         positionPanel(panel)
+        startGlobalMonitor()
         NSApp.unhideWithoutActivation()
         panel.makeKeyAndOrderFront(nil)
     }
@@ -331,9 +335,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if event.type == .leftMouseUp {
                     let handled = self.statusPressActive
                     self.statusPressActive = false
+                    self.stopGlobalMonitorIfIdle()
                     return handled || self.isStatusButtonEvent(event)
                 }
-                if self.isStatusButtonEvent(event), event.type == .leftMouseDown {
+                if event.type == .leftMouseDown, self.isStatusButtonEvent(event) {
                     if !self.statusPressActive {
                         self.statusPressActive = true
                         self.togglePanel()
@@ -369,6 +374,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return consume ? nil : event
         }
+    }
+
+    private func startGlobalMonitor() {
+        guard globalMonitor == nil else { return }
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown]) { [weak self] event in
             MainActor.assumeIsolated {
                 self?.handleGlobalPanelEvent(event)
@@ -376,9 +385,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func stopGlobalMonitorIfIdle() {
+        // A press on the status item can close the panel and finish in another app.
+        guard let globalMonitor, !statusPressActive, panel?.isVisible != true else { return }
+        NSEvent.removeMonitor(globalMonitor)
+        self.globalMonitor = nil
+    }
+
     // Global event copies may arrive before or after the status item's local events.
     func handleGlobalPanelEvent(_ event: NSEvent) {
-        if event.type == .leftMouseUp { statusPressActive = false; return }
+        if event.type == .leftMouseUp { statusPressActive = false; stopGlobalMonitorIfIdle(); return }
         if !isStatusButtonEvent(event) { closePanel() }
     }
 
