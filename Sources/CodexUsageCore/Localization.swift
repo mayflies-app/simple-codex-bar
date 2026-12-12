@@ -33,16 +33,17 @@ public struct LocalizedText: Codable, Equatable, Sendable {
         self.key = key; self.arguments = arguments; self.table = table
     }
 
-    static var resources: Bundle {
-        LocalizationResources.bundle(named: "SimpleCodexBar_CodexUsageCore.bundle", fallback: { Bundle.module })
-    }
+    static let resources = LocalizationResources.bundle(named: "SimpleCodexBar_CodexUsageCore.bundle", fallback: { Bundle.module })
+    private static let catalogs = Dictionary(uniqueKeysWithValues: AppLanguage.allCases.map { language in
+        (language, Dictionary(uniqueKeysWithValues: ["Core", "Panel", "Dialogs"].map { table in
+            (table, LocalizationResources.catalog(language: language.rawValue, table: table, bundle: resources))
+        }))
+    })
 
     public func resolve(in language: AppLanguage) -> String {
-        guard !arguments.isEmpty else {
-            return LocalizationResources.string(key, language: language.rawValue, table: table, bundle: Self.resources)
-        }
-        return LocalizationResources.format(key, language: language.rawValue, table: table, bundle: Self.resources,
-                                            arguments: arguments.map { $0 as CVarArg })
+        let value = Self.catalogs[language]?[table]?[key]
+            ?? LocalizationResources.string(key, language: language.rawValue, table: table, bundle: Self.resources)
+        return arguments.isEmpty ? value : String(format: value, locale: language.locale, arguments: arguments)
     }
 }
 
