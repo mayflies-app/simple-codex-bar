@@ -17,7 +17,23 @@ public struct AccountRow: Identifiable, Sendable {
     }
 
     fileprivate mutating func beginRefresh(_ id: UUID) { refreshAttemptID = id; refreshing = true }
-    fileprivate mutating func completeRefresh(_ id: UUID) { completedRefreshID = id }
+    fileprivate mutating func completeRefresh(_ id: UUID, _ outcome: Result<UsageSnapshot, Error>) {
+        refreshing = false
+        switch outcome {
+        case let .success(reading):
+            snapshot = reading
+            errorMessage = nil
+            restoredFromCache = false
+        case let .failure(error):
+            if error is CancellationError { return }
+            if error as? UsageError == .identityChanged {
+                snapshot = nil
+                restoredFromCache = false
+            }
+            errorMessage = ((error as? UsageError) ?? .network).message
+        }
+        completedRefreshID = id
+    }
 }
 
 @MainActor @Observable
@@ -28,7 +44,6 @@ public final class AccountStore {
     @ObservationIgnored private let repository: AccountRepository?
     @ObservationIgnored private let fetcher: (any UsageFetching)?
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var tickets: [UUID: UUID] = [:]
     @ObservationIgnored private var loadTicket = UUID()
 
     public init(repository: AccountRepository, fetcher: any UsageFetching) {
@@ -81,13 +96,12 @@ public final class AccountStore {
         guard let fetcher, tasks[id] == nil, let index = rows.firstIndex(where: { $0.id == id }) else { return }
         let account = rows[index].account
         let ticket = UUID()
-        tickets[id] = ticket
         rows[index].beginRefresh(ticket)
         tasks[id] = Task { [weak self] in
             let outcome: Result<UsageSnapshot, Error>
             do { outcome = .success(try await fetcher.fetch(account)) }
             catch { outcome = .failure(error) }
-            guard let self, self.tickets[id] == ticket else { return }
+            guard let self, !Task.isCancelled else { return }
             var cacheMessage: LocalizedText?
             if let repository = self.repository {
                 do {
@@ -98,25 +112,10 @@ public final class AccountStore {
                     }
                 } catch { cacheMessage = LocalizedText("storage.cache") }
             }
-            guard self.tickets[id] == ticket else { return }
+            guard !Task.isCancelled else { return }
             self.tasks[id] = nil
-            self.tickets[id] = nil
             guard let index = self.rows.firstIndex(where: { $0.id == id }) else { return }
-            self.rows[index].refreshing = false
-            switch outcome {
-            case let .success(snapshot):
-                self.rows[index].snapshot = snapshot
-                self.rows[index].errorMessage = nil
-                self.rows[index].restoredFromCache = false
-            case let .failure(error):
-                if error is CancellationError { return }
-                if error as? UsageError == .identityChanged {
-                    self.rows[index].snapshot = nil
-                    self.rows[index].restoredFromCache = false
-                }
-                self.rows[index].errorMessage = ((error as? UsageError) ?? .network).message
-            }
-            self.rows[index].completeRefresh(ticket)
+            self.rows[index].completeRefresh(ticket, outcome)
             if let cacheMessage { self.storageMessage = cacheMessage }
             else if case .success = outcome, self.storageMessage == LocalizedText("storage.cache") {
                 self.storageMessage = nil
@@ -125,12 +124,10 @@ public final class AccountStore {
     }
 
     public func waitForRefreshes() async {
-        let running = Array(tasks.values)
-        for task in running { await task.value }
+        for task in tasks.values { await task.value }
     }
 
     public func cancel(_ id: UUID) {
-        tickets[id] = nil
         tasks.removeValue(forKey: id)?.cancel()
         if let index = rows.firstIndex(where: { $0.id == id }) { rows[index].refreshing = false }
     }
