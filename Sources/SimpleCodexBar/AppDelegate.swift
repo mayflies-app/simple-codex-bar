@@ -476,105 +476,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.center(); window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         demoWindow = window
-        if let index = CommandLine.arguments.firstIndex(of: "--verify-shortcuts"),
-           CommandLine.arguments.indices.contains(index + 1), let simulation, let item {
-            let output = URL(fileURLWithPath: CommandLine.arguments[index + 1])
-            Task {
-                do {
+        guard let simulation, let item else { return }
+        let options = ["--verify-shortcuts", "--verify-localization", "--verify-panel-appearance", "--verify-simulation", "--screenshot"]
+        guard let flag = options.first(where: CommandLine.arguments.contains),
+              let index = CommandLine.arguments.firstIndex(of: flag),
+              CommandLine.arguments.indices.contains(index + 1) else { return }
+        let output = URL(fileURLWithPath: CommandLine.arguments[index + 1])
+        let refresh = demoView.refreshController
+        Task {
+            do {
+                switch flag {
+                case "--verify-shortcuts":
                     try await SimulationVerifier.runShortcuts(session: simulation, item: item, panel: panel,
-                        dialogs: dialogs, requestRename: { self.rename($0) }, requestRemove: { self.remove($0) },
-                        output: output)
-                    print("Keyboard shortcut verification passed: \(output.path)")
-                    NSApp.terminate(nil)
-                } catch {
-                    print("Keyboard shortcut verification failed: \(error)")
-                    refreshController?.stop()
-                    await simulation.shutdown()
-                    simulation.cleanup()
-                    exit(1)
-                }
-            }
-            return
-        }
-        if let index = CommandLine.arguments.firstIndex(of: "--verify-localization"),
-           CommandLine.arguments.indices.contains(index + 1), let simulation, let item, let refreshController {
-            let output = URL(fileURLWithPath: CommandLine.arguments[index + 1])
-            Task {
-                do {
+                        dialogs: dialogs, requestRename: rename, requestRemove: remove, output: output)
+                case "--verify-localization":
                     try await SimulationVerifier.runLocalization(session: simulation, language: language,
-                        refresh: refreshController, item: item, panel: panel, view: demoController.view,
-                        dialogs: dialogs, loginItem: controller.rootView.loginItem,
-                        dates: controller.rootView.dates, output: output)
-                    print("Localization checks passed: \(output.path)")
-                    NSApp.terminate(nil)
-                } catch {
-                    print("Localization checks failed: \(error)")
-                    refreshController.stop()
-                    await simulation.shutdown()
-                    simulation.cleanup()
-                    exit(1)
-                }
-            }
-            return
-        }
-        if let index = CommandLine.arguments.firstIndex(of: "--verify-panel-appearance"),
-           CommandLine.arguments.indices.contains(index + 1), let simulation, let item {
-            let output = URL(fileURLWithPath: CommandLine.arguments[index + 1])
-            Task {
-                do {
+                        refresh: refresh, item: item, panel: panel, view: demoController.view,
+                        dialogs: dialogs, loginItem: demoView.loginItem, dates: demoView.dates, output: output)
+                case "--verify-panel-appearance":
                     try await SimulationVerifier.runAppearance(session: simulation, panel: panel, item: item, output: output)
-                    print("Panel appearance checks passed: \(output.path)")
-                    NSApp.terminate(nil)
-                } catch {
-                    print("Panel appearance checks failed: \(error)")
-                    await simulation.shutdown()
-                    simulation.cleanup()
-                    exit(1)
+                case "--verify-simulation":
+                    try await SimulationVerifier.run(session: simulation, refresh: refresh, item: item,
+                        panel: panel, view: demoController.view, dialogs: dialogs, loginItem: demoView.loginItem,
+                        dates: demoView.dates, material: material, requestRename: rename, requestRemove: remove,
+                        output: output)
+                default:
+                    await startupTask?.value
+                    await simulation.store.waitForRefreshes()
+                    try await Task.sleep(for: .milliseconds(200))
+                    try NativeCapture.write(window.contentView!, to: output)
                 }
-            }
-            return
-        }
-        if let index = CommandLine.arguments.firstIndex(of: "--verify-simulation"),
-           CommandLine.arguments.indices.contains(index + 1), let simulation, let refreshController, let item, let loginItem {
-            let output = URL(fileURLWithPath: CommandLine.arguments[index + 1])
-            Task {
-                do {
-                    try await SimulationVerifier.run(session: simulation, refresh: refreshController, item: item,
-                                                     panel: panel, view: demoController.view, dialogs: dialogs,
-                                                     loginItem: loginItem,
-                                                     dates: controller.rootView.dates,
-                                                     material: material,
-                                                     requestRename: { self.rename($0) }, requestRemove: { self.remove($0) },
-                                                     output: output)
-                    print("Native simulation verification passed: \(output.path)")
-                    NSApp.terminate(nil)
-                } catch {
-                    print("Native simulation verification failed: \(error)")
-                    refreshController.stop()
-                    await simulation.shutdown()
-                    simulation.cleanup()
-                    exit(1)
-                }
-            }
-            return
-        }
-        if let index = CommandLine.arguments.firstIndex(of: "--screenshot"),
-           CommandLine.arguments.indices.contains(index + 1) {
-            let path = CommandLine.arguments[index + 1]
-            Task {
-                await startupTask?.value
-                await store?.waitForRefreshes()
-                try? await Task.sleep(for: .milliseconds(200))
-                do {
-                    try NativeCapture.write(window.contentView!, to: URL(fileURLWithPath: path))
-                    NSApp.terminate(nil)
-                } catch {
-                    simulation?.cleanup()
-                    print("Screenshot write failed: \(error)")
-                    exit(1)
-                }
+                print("\(flag) passed: \(output.path)")
+                NSApp.terminate(nil)
+            } catch {
+                print("\(flag) failed: \(error)")
+                refresh.stop()
+                await simulation.shutdown()
+                simulation.cleanup()
+                exit(1)
             }
         }
     }
-
 }

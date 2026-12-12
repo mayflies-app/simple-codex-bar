@@ -40,7 +40,6 @@ final class SimulationSession {
         let linked = root.appendingPathComponent("external-work.json")
         try Self.authData(accountID: "sim-work", userID: "sim-user-2").write(to: linked)
         _ = try await repository.addLinked(file: linked, label: "工作模拟账号")
-        await store.load()
     }
 
     @discardableResult func addAccount() async throws -> Account {
