@@ -70,17 +70,11 @@ public final class AccountStore {
     }
 
     public func setAutomaticRefreshEnabled(_ id: UUID, enabled: Bool) async {
-        guard let repository else { return }
-        do { try await repository.setAutomaticRefreshEnabled(id, enabled: enabled); storageMessage = nil }
-        catch { storageMessage = UsageError.storage.message }
-        await load()
+        await update { try await $0.setAutomaticRefreshEnabled(id, enabled: enabled) }
     }
 
     public func move(_ id: UUID, by offset: Int) async {
-        guard let repository else { return }
-        do { try await repository.move(id, by: offset); storageMessage = nil }
-        catch { storageMessage = UsageError.storage.message }
-        await load()
+        await update { try await $0.move(id, by: offset) }
     }
 
     public func refresh(_ id: UUID) {
@@ -142,16 +136,17 @@ public final class AccountStore {
     }
 
     public func remove(_ id: UUID) async {
-        guard let repository else { return }
         cancel(id)
-        do { try await repository.remove(id); storageMessage = nil }
-        catch { storageMessage = UsageError.storage.message }
-        await load()
+        await update { try await $0.remove(id) }
     }
 
     public func rename(_ id: UUID, label: String) async {
+        await update { try await $0.rename(id, label: label) }
+    }
+
+    private func update(_ change: (AccountRepository) async throws -> Void) async {
         guard let repository else { return }
-        do { try await repository.rename(id, label: label); storageMessage = nil }
+        do { try await change(repository); storageMessage = nil }
         catch { storageMessage = UsageError.storage.message }
         await load()
     }
