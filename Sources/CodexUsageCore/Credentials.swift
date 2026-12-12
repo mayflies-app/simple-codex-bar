@@ -48,11 +48,7 @@ public struct Credentials: Sendable {
            exp.doubleValue >= 0, exp.doubleValue < 253402300800 {
             expiresAt = Date(timeIntervalSince1970: exp.doubleValue)
         } else { expiresAt = nil }
-        if let raw = Self.text(object["last_refresh"]) {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            lastRefresh = formatter.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
-        } else { lastRefresh = nil }
+        lastRefresh = Self.text(object["last_refresh"]).flatMap(JSONFields.timestamp)
     }
 
     public func needsRefresh(at now: Date = Date()) -> Bool {
@@ -116,9 +112,9 @@ public struct Credentials: Sendable {
         if let value = text(refresh["refresh_token"]) { tokens["refresh_token"] = value }
         if let freshID { tokens["id_token"] = freshID }
         object["tokens"] = tokens
-        object["last_refresh"] = ISO8601DateFormatter().string(from: Date())
+        object["last_refresh"] = Date().ISO8601Format()
         let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
-        guard try Credentials(data: data).identity.key == Credentials(data: original).identity.key else {
+        guard try Credentials(data: data).identity.key == old.identity.key else {
             throw UsageError.identityChanged
         }
         return data

@@ -38,23 +38,14 @@ public struct BankedResets: Codable, Equatable, Sendable {
         guard let count = JSONFields.number(object["available_count"]), count >= 0,
               count.rounded(.towardZero) == count, count < Double(Int.max),
               let credits = object["credits"] as? [[String: Any]] else { throw UsageError.invalidResponse }
-        let formatter = ISO8601DateFormatter()
         var expirations: [Date?] = []
         for credit in credits {
             guard let status = JSONFields.text(credit["status"]) else { throw UsageError.invalidResponse }
             guard status == "available" else { continue }
-            var expiry: Date?
             if let raw = credit["expires_at"], !(raw is NSNull) {
-                guard let text = raw as? String else { throw UsageError.invalidResponse }
-                formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                expiry = formatter.date(from: text)
-                if expiry == nil {
-                    formatter.formatOptions = [.withInternetDateTime]
-                    expiry = formatter.date(from: text)
-                }
-                guard expiry != nil else { throw UsageError.invalidResponse }
-            }
-            expirations.append(expiry)
+                guard let text = raw as? String, let expiry = JSONFields.timestamp(text) else { throw UsageError.invalidResponse }
+                expirations.append(expiry)
+            } else { expirations.append(nil) }
         }
         // An incomplete inventory is unavailable, never a fabricated zero.
         guard Int(count) <= expirations.count else { throw UsageError.invalidResponse }

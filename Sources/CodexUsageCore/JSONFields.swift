@@ -3,6 +3,10 @@ import CoreFoundation
 
 /// Convert each alias before falling back. JSON null is a value, not Optional.none.
 enum JSONFields {
+    static func timestamp(_ text: String) -> Date? {
+        try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: text.contains(".")))
+    }
+
     static func boolean(_ value: Any?) -> Bool? {
         guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
         return number.boolValue

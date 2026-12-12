@@ -14,6 +14,7 @@ private let resetInventory = Data(#"{"available_count":2,"credits":[{"status":"a
     for body in [#"{}"#, #"{"available_count":true,"credits":[]}"#,
                  #"{"available_count":-1,"credits":[]}"#, #"{"available_count":1.5,"credits":[]}"#,
                  #"{"available_count":1,"credits":[{"status":"available","expires_at":"bad"}]}"#,
+                 #"{"available_count":1,"credits":[{"status":"available","expires_at":"12:34:56.789"}]}"#,
                  #"{"available_count":2,"credits":[]}"#] {
         #expect(throws: UsageError.invalidResponse) {
             try BankedResets.decode(Data(body.utf8), expectedAccountID: "workspace-a")
